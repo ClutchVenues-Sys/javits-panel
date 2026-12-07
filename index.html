@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Javits Bot - Control Panel</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f4f5f7;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .card {
+      background: white;
+      padding: 2rem;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+      width: 100%;
+      max-width: 400px;
+      text-align: center;
+    }
+    h2 { margin-top: 0; color: #111; }
+    p { color: #555; font-size: 0.9rem; }
+    input {
+      width: 100%;
+      padding: 10px;
+      margin: 8px 0;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      padding: 12px;
+      margin-top: 10px;
+      background: #111;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: #333; }
+    button:disabled { background: #999; cursor: not-allowed; }
+    #status { margin-top: 15px; font-size: 0.9rem; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Javits Bot</h2>
+    <p>Paste the Exhibitor Directory URL and click Run.</p>
+
+    <input type="url" id="targetUrl" placeholder="https://..." />
+    <input type="password" id="token" placeholder="Access Key" />
+    <button id="runBtn" onclick="runBot()">Run Bot</button>
+    <div id="status"></div>
+  </div>
+
+  <script>
+    const OWNER = "ClutchVenues-Sys";
+    const REPO = "javits-bot-engine";
+    const WORKFLOW_FILE = "run-bot.yml";
+    const BRANCH = "main";
+
+    const tokenInput = document.getElementById("token");
+    tokenInput.value = localStorage.getItem("bot_access_key") || "";
+
+    async function runBot() {
+      const targetUrl = document.getElementById("targetUrl").value.trim();
+      const token = tokenInput.value.trim();
+      const btn = document.getElementById("runBtn");
+      const status = document.getElementById("status");
+
+      if (!targetUrl) {
+        status.style.color = "red";
+        status.textContent = "Please enter an Exhibitor Directory URL.";
+        return;
+      }
+
+      if (!token) {
+        status.style.color = "red";
+        status.textContent = "Please enter your access key.";
+        return;
+      }
+
+      localStorage.setItem("bot_access_key", token);
+      btn.disabled = true;
+      status.style.color = "#555";
+      status.textContent = "Starting bot...";
+
+      try {
+        const res = await fetch(
+          `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${token}`,
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              ref: BRANCH,
+              inputs: { target_url: targetUrl }
+            })
+          }
+        );
+
+        if (res.status === 204) {
+          status.style.color = "green";
+          status.textContent = "Bot started. Results will sync to Clay in a few minutes.";
+        } else {
+          status.style.color = "red";
+          status.textContent = "Failed to start. Please check your access key.";
+        }
+      } catch (err) {
+        status.style.color = "red";
+        status.textContent = "Connection error.";
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
