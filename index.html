@@ -48,6 +48,10 @@
     button:hover { background: #333; }
     button:disabled { background: #999; cursor: not-allowed; }
     #status { margin-top: 15px; font-size: 0.9rem; font-weight: 500; }
+    #status a { color: inherit; font-weight: 600; }
+    .check { display: flex; align-items: center; gap: 8px; justify-content: flex-start;
+             font-size: 0.85rem; color: #555; margin: 6px 0 0; text-align: left; }
+    .check input { width: auto; margin: 0; }
   </style>
 </head>
 <body>
@@ -57,6 +61,7 @@
 
     <input type="url" id="targetUrl" placeholder="https://..." />
     <input type="password" id="token" placeholder="Access Key" />
+    <label class="check"><input type="checkbox" id="dryRun" /> Dry run (find exhibitors, don't send to Clay)</label>
     <button id="runBtn" onclick="runBot()">Run Bot</button>
     <div id="status"></div>
   </div>
@@ -70,56 +75,89 @@
     const tokenInput = document.getElementById("token");
     tokenInput.value = localStorage.getItem("bot_access_key") || "";
 
+    const RUNS_PAGE = `https://github.com/${OWNER}/${REPO}/actions/workflows/${WORKFLOW_FILE}`;
+    const API = `https://api.github.com/repos/${OWNER}/${REPO}/actions`;
+
+    function setStatus(color, html) {
+      const status = document.getElementById("status");
+      status.style.color = color;
+      status.innerHTML = html;
+    }
+
+    function explainError(code) {
+      switch (code) {
+        case 401: return "Your access key isn't valid or has expired. Paste a new key and try again.";
+        case 403: return "Your access key can't start runs. It needs <b>Actions: Read and write</b> access to the javits-bot-engine repository.";
+        case 404: return "Your access key can't see the javits-bot-engine repository, or the bot's workflow wasn't found.";
+        case 422: return "GitHub didn't accept the run. The workflow may not be on the main branch yet, or doesn't support dry run yet.";
+        default: return `GitHub returned an unexpected error (${code}). Please try again.`;
+      }
+    }
+
+    async function findRun(headers, startedAt) {
+      // GitHub takes a few seconds to list a new run; look for one started after the click.
+      for (let i = 0; i < 6; i++) {
+        await new Promise(r => setTimeout(r, 3000));
+        try {
+          const res = await fetch(`${API}/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=5`, { headers });
+          if (!res.ok) return null;
+          const data = await res.json();
+          const run = (data.workflow_runs || []).find(r => new Date(r.created_at) >= startedAt);
+          if (run) return run.html_url;
+        } catch (e) { return null; }
+      }
+      return null;
+    }
+
     async function runBot() {
       const targetUrl = document.getElementById("targetUrl").value.trim();
       const token = tokenInput.value.trim();
+      const dryRun = document.getElementById("dryRun").checked;
       const btn = document.getElementById("runBtn");
-      const status = document.getElementById("status");
 
-      if (!targetUrl) {
-        status.style.color = "red";
-        status.textContent = "Please enter an Exhibitor Directory URL.";
+      if (!/^https?:\/\//i.test(targetUrl)) {
+        setStatus("red", "Please enter the full Exhibitor Directory URL (starting with https://).");
         return;
       }
-
       if (!token) {
-        status.style.color = "red";
-        status.textContent = "Please enter your access key.";
+        setStatus("red", "Please enter your access key.");
         return;
       }
 
       localStorage.setItem("bot_access_key", token);
       btn.disabled = true;
-      status.style.color = "#555";
-      status.textContent = "Starting bot...";
+      setStatus("#555", "Starting bot...");
+
+      const headers = {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/vnd.github+json"
+      };
+      const inputs = { target_url: targetUrl };
+      if (dryRun) inputs.dry_run = "true";
+      const startedAt = new Date(Date.now() - 60000);
 
       try {
-        const res = await fetch(
-          `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
-          {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${token}`,
-              "Accept": "application/vnd.github+json",
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              ref: BRANCH,
-              inputs: { target_url: targetUrl }
-            })
-          }
-        );
+        const res = await fetch(`${API}/workflows/${WORKFLOW_FILE}/dispatches`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: BRANCH, inputs })
+        });
 
-        if (res.status === 204) {
-          status.style.color = "green";
-          status.textContent = "Bot started. Results will sync to Clay in a few minutes.";
-        } else {
-          status.style.color = "red";
-          status.textContent = "Failed to start. Please check your access key.";
+        if (res.status !== 204) {
+          setStatus("red", explainError(res.status));
+          return;
         }
+
+        setStatus("green", "Bot started. Finding the run…");
+        const runUrl = await findRun(headers, startedAt);
+        const where = dryRun
+          ? "When it finishes, download the exhibitor list from the run page."
+          : "Results will sync to Clay in a few minutes.";
+        setStatus("green", runUrl
+          ? `Bot started. <a href="${runUrl}" target="_blank" rel="noopener">Watch progress →</a><br>${where}`
+          : `Bot started. <a href="${RUNS_PAGE}" target="_blank" rel="noopener">See recent runs →</a><br>${where}`);
       } catch (err) {
-        status.style.color = "red";
-        status.textContent = "Connection error.";
+        setStatus("red", "Couldn't reach GitHub. Check your internet connection and try again.");
       } finally {
         btn.disabled = false;
       }
